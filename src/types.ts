@@ -28,6 +28,12 @@ export interface DeploymentWithUrl extends GitHubDeployment {
 export interface DeploymentData {
   id: string
   deployment_url: string
+  /** Position of its environment in the `env` input of `start` */
+  env_index?: number
+  /** Number of environments in the `env` input of `start` */
+  env_count?: number
+  /** Environment whose older deployments to deactivate once this one succeeds */
+  deactivate_previous?: string
 }
 
 /**

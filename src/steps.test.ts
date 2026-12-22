@@ -254,7 +254,8 @@ describe('steps', () => {
 
       await run(Step.Start, context)
 
-      expect(deactivateEnvironment).toHaveBeenCalledWith(context, 'staging')
+      // only the deployments older than the new one
+      expect(deactivateEnvironment).toHaveBeenCalledWith(context, 'staging', 1)
       expect(mockGithub.rest.repos.createDeployment).toHaveBeenCalledWith(
         expect.objectContaining({
           environment: 'staging',
@@ -354,7 +355,15 @@ describe('steps', () => {
       expect(mockSetFailed).toHaveBeenCalled()
       expect(mockSetOutput).toHaveBeenCalledWith(
         'deployment_id',
-        JSON.stringify([{id: 7, environment: 'a', status: 'unknown'}])
+        JSON.stringify([
+          {
+            id: 7,
+            environment: 'a',
+            status: 'unknown',
+            env_index: 0,
+            env_count: 2
+          }
+        ])
       )
 
       jest.clearAllMocks()
@@ -718,7 +727,174 @@ describe('steps', () => {
     })
   })
 
+  describe('previous deployments', () => {
+    function order(mock: unknown): number {
+      return (mock as jest.Mock).mock.invocationCallOrder[0]
+    }
+
+    it('should deactivate them after the new deployment is started', async () => {
+      const github = createMockGithub()
+      mockInputs({env: 'staging', ref: 'main'})
+
+      await run(Step.Start, createMockContext({github}))
+
+      expect(order(deactivateEnvironment)).toBeGreaterThan(
+        order(github.rest.repos.createDeploymentStatus)
+      )
+    })
+
+    it.each(['createDeployment', 'createDeploymentStatus'] as const)(
+      'should leave them when %s fails',
+      async call => {
+        const github = createMockGithub()
+        github.rest.repos[call].mockRejectedValue(new Error('503'))
+        mockInputs({env: 'staging', ref: 'main'})
+
+        await run(Step.Start, createMockContext({github}))
+
+        expect(mockSetFailed).toHaveBeenCalled()
+        expect(deactivateEnvironment).not.toHaveBeenCalled()
+      }
+    )
+
+    it('should leave those of the failed environment with continueOnError', async () => {
+      const github = createMockGithub()
+      github.rest.repos.createDeployment
+        .mockRejectedValueOnce(new Error('503'))
+        .mockResolvedValueOnce({data: {id: 9}})
+      const context = createMockContext({
+        github,
+        coreArgs: {continueOnError: true}
+      })
+      mockInputs({env: '["a","b"]', ref: 'main'})
+
+      await run(Step.Start, context)
+
+      expect((deactivateEnvironment as jest.Mock).mock.calls).toEqual([
+        [context, 'b', 9]
+      ])
+    })
+
+    it('should leave those of a production environment until finish succeeds', async () => {
+      const context = createMockContext({
+        coreArgs: {productionEnvironment: true}
+      })
+      mockInputs({env: 'production', ref: 'main'})
+      await run(Step.Start, context)
+
+      expect(deactivateEnvironment).not.toHaveBeenCalled()
+      const [, started] = mockSetOutput.mock.calls.find(
+        ([name]) => name === 'deployment_id'
+      ) as [string, string]
+
+      for (const status of ['failure', 'cancelled', 'in_progress']) {
+        mockInputs({status, deployment_id: started})
+        await run(Step.Finish, context)
+      }
+      mockInputs({status: 'success', deployment_id: started})
+      await run(Step.Finish, {
+        ...context,
+        coreArgs: {...context.coreArgs, dryRun: true}
+      })
+      expect(deactivateEnvironment).not.toHaveBeenCalled()
+
+      await run(Step.Finish, context)
+      expect((deactivateEnvironment as jest.Mock).mock.calls).toEqual([
+        [context, 'production', 1]
+      ])
+      expect(mockSetFailed).not.toHaveBeenCalled()
+    })
+
+    it('should leave those of a production environment to GitHub with auto_inactive', async () => {
+      const context = createMockContext({
+        coreArgs: {productionEnvironment: true, autoInactive: true}
+      })
+      mockInputs({env: 'production', ref: 'main'})
+      await run(Step.Start, context)
+
+      expect(mockSetOutput).toHaveBeenCalledWith(
+        'deployment_id',
+        expect.not.stringContaining('deactivate_previous')
+      )
+    })
+  })
+
+  describe('environment names', () => {
+    it.each([Step.Start, Step.DeactivateEnv, Step.DeleteEnv])(
+      '%s should refuse unsafe names before any call',
+      async step => {
+        for (const dryRun of [false, true]) {
+          for (const bad of ['.', '..', ' .. ', '', ' ', null, ['a']]) {
+            jest.clearAllMocks()
+            const context = createMockContext({coreArgs: {dryRun}})
+            mockInputs({env: JSON.stringify(['staging', bad]), ref: 'main'})
+
+            await run(step, context)
+
+            expect(mockSetFailed).toHaveBeenCalledWith(
+              expect.stringContaining('Invalid environment name')
+            )
+            const {createDeployment, deleteAnEnvironment} =
+              context.github.rest.repos
+            expect(createDeployment).not.toHaveBeenCalled()
+            expect(deleteAnEnvironment).not.toHaveBeenCalled()
+            expect(deactivateEnvironment).not.toHaveBeenCalled()
+          }
+        }
+      }
+    )
+
+    it('should keep names that only look unusual', async () => {
+      const context = createMockContext()
+      const names = ['...', '..a', 'a/../b', 'preview é', 2024]
+      mockInputs({env: JSON.stringify(names)})
+
+      await run(Step.DeleteEnv, context)
+
+      const {deleteAnEnvironment} = context.github.rest.repos
+      expect(
+        (deleteAnEnvironment as unknown as jest.Mock).mock.calls.map(
+          ([args]) => args.environment_name
+        )
+      ).toEqual(names.map(String))
+    })
+  })
+
   describe('run - Finish step', () => {
+    it.each([
+      '9007199254740993',
+      '["9007199254740993"]',
+      '["1", {"id": "9007199254740993"}]',
+      '[{"id": 1.5}]'
+    ])(
+      'should refuse %s, which would be the id of another deployment',
+      async deployment_id => {
+        const github = createMockGithub()
+        mockInputs({status: 'success', deployment_id})
+
+        await run(Step.Finish, createMockContext({github}))
+
+        expect(github.rest.repos.createDeploymentStatus).not.toHaveBeenCalled()
+        expect(mockSetFailed).toHaveBeenCalledWith(
+          expect.stringContaining('Invalid deployment id')
+        )
+      }
+    )
+
+    it.each([false, true])(
+      'should refuse an empty list of deployments (dry run: %s)',
+      async dryRun => {
+        mockInputs({status: 'success', deployment_id: '[]'})
+
+        await run(Step.Finish, createMockContext({coreArgs: {dryRun}}))
+
+        expect(mockSetFailed).toHaveBeenCalledWith(
+          expect.stringContaining('empty list')
+        )
+        expect(mockSetOutput).not.toHaveBeenCalled()
+      }
+    )
+
     it('should update deployment status to success', async () => {
       const mockGithub = createMockGithub()
       const context = createMockContext({github: mockGithub})

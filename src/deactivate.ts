@@ -16,16 +16,18 @@ interface DeactivateResult {
  *
  * @param context - The deployment context containing GitHub client and repository info
  * @param environment - The name of the environment to deactivate
+ * @param before - Only deactivate the deployments older than this one
  * @returns Promise that resolves when all deployments are deactivated
  */
 async function deactivateEnvironment(
   context: DeploymentContext,
-  environment: string
+  environment: string,
+  before?: number
 ): Promise<DeactivateResult> {
   const {github: client, owner, repo} = context
   const {dryRun} = context.coreArgs
 
-  const deployments = await withRetry(() =>
+  const listed = await withRetry(() =>
     client.paginate(client.rest.repos.listDeployments, {
       owner,
       repo,
@@ -33,6 +35,12 @@ async function deactivateEnvironment(
       per_page: 100
     })
   )
+
+  // Ids grow with time. A deployment started later, by a concurrent run, stays
+  const deployments =
+    before === undefined
+      ? listed
+      : listed.filter(deployment => deployment.id < before)
 
   const existing = deployments.length
   if (existing < 1) {

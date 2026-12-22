@@ -127,6 +127,24 @@ describe('deactivateEnvironment', () => {
     )
   })
 
+  it('should leave the deployments that are not older than the given one', async () => {
+    const context = createMockContext()
+    ;(context.github.paginate as unknown as jest.Mock).mockResolvedValue([
+      {id: 3, sha: 'sha3'},
+      {id: 2, sha: 'sha2'},
+      {id: 1, sha: 'sha1'}
+    ])
+
+    await deactivateEnvironment(context, 'staging', 2)
+
+    const {createDeploymentStatus} = context.github.rest.repos
+    expect(
+      (createDeploymentStatus as unknown as jest.Mock).mock.calls.map(
+        ([args]) => args.deployment_id
+      )
+    ).toEqual([1])
+  })
+
   it('should throw when some deactivations fail', async () => {
     const context = createMockContext()
     ;(context.github.paginate as unknown as jest.Mock).mockResolvedValue([

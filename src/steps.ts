@@ -9,6 +9,7 @@ import {
 import {DeploymentContext} from './context'
 import deactivateEnvironment from './deactivate'
 import getEnvByRef from './get-env'
+import {checkEnvironmentNames} from './inputs'
 import {isValidUrl} from './url'
 import {withRetry} from './retry'
 import {
@@ -69,7 +70,16 @@ function toDeploymentData(dep: unknown): DeploymentData {
     return {
       id: String(obj.id),
       deployment_url:
-        typeof obj.deployment_url === 'string' ? obj.deployment_url : ''
+        typeof obj.deployment_url === 'string' ? obj.deployment_url : '',
+      ...(typeof obj.env_index === 'number' &&
+        typeof obj.env_count === 'number' && {
+          env_index: obj.env_index,
+          env_count: obj.env_count
+        }),
+      ...(obj.deactivate_previous === true &&
+        typeof obj.environment === 'string' && {
+          deactivate_previous: obj.environment
+        })
     }
   }
   throw new Error(
@@ -94,7 +104,7 @@ export function parseDeploymentIds(input: string): DeploymentData[] {
 
   // Handle single value (string or number)
   if (typeof parsed === 'string' || typeof parsed === 'number') {
-    return [{id: String(parsed), deployment_url: ''}]
+    return [toDeploymentData(parsed)]
   }
 
   // Handle array of deployment objects
@@ -144,6 +154,28 @@ function reportSettledResults(
   return true
 }
 
+/**
+ * Pair each deployment with its URL. When `start` could not create all the
+ * deployments, env_url still lists every environment: use the position that
+ * `start` recorded for each of them.
+ */
+function pairUrls(deployments: DeploymentData[], urls: string[]): string[] {
+  if (deployments.length === urls.length) return urls
+
+  const paired = deployments.map(dep =>
+    dep.env_count === urls.length && dep.env_index !== undefined
+      ? urls[dep.env_index]
+      : undefined
+  )
+  if (!paired.every(url => url !== undefined)) {
+    error('deployment_id and env_url must have the same length')
+    throw new Error(
+      `Length mismatch: deployment_id has ${deployments.length} items, env_url has ${urls.length} items`
+    )
+  }
+  return paired
+}
+
 /** The environments whose operation succeeded, for the job summary. */
 function succeeded(
   environments: string[],
@@ -174,7 +206,9 @@ export async function run(
           console.log(`'${step}' arguments`, args)
         }
 
-        const environments = parseArrayOrString(args.environment)
+        const environments = checkEnvironmentNames(
+          parseArrayOrString(args.environment)
+        )
 
         if (args.isDebug) {
           console.log(`Environment(s) : ${environments}`)
@@ -216,17 +250,10 @@ export async function run(
           break
         }
 
-        // Deactivate existing deployments unless auto_inactive is enabled
-        if (!args.autoInactive) {
-          const deactivateResults = await Promise.allSettled(
-            environments.map(env => deactivateEnvironment(context, env))
-          )
-          reportSettledResults(
-            deactivateResults,
-            'Deactivate environments',
-            !args.continueOnError
-          )
-        }
+        // The previous production deployment serves until this one succeeds:
+        // `finish` deactivates it then
+        const deactivateOnFinish =
+          !args.autoInactive && args.productionEnvironment
 
         // Create new deployments.
         // createDeployment is not idempotent, so it is intentionally not retried:
@@ -252,6 +279,7 @@ export async function run(
         // duplicate environment names cannot misalign the mapping
         const createdDeployments: {
           env: string
+          position: {env_index: number; env_count: number}
           deployment: CreateDeploymentResponse
         }[] = []
         const failedEnvs: string[] = []
@@ -260,6 +288,7 @@ export async function run(
           if (result.status === 'fulfilled') {
             createdDeployments.push({
               env: environments[index],
+              position: {env_index: index, env_count: environments.length},
               deployment: result.value as CreateDeploymentResponse
             })
           } else {
@@ -282,10 +311,11 @@ export async function run(
               setOutput(
                 'deployment_id',
                 JSON.stringify(
-                  createdDeployments.map(({env, deployment}) => ({
+                  createdDeployments.map(({env, position, deployment}) => ({
                     ...deployment.data,
                     environment: env,
-                    status: 'unknown'
+                    status: 'unknown',
+                    ...position
                   }))
                 )
               )
@@ -318,13 +348,15 @@ export async function run(
         )
 
         const startedDeployments = createdDeployments.map(
-          ({env, deployment}, index) => ({
+          ({env, position, deployment}, index) => ({
             ...deployment.data,
             environment: env,
             status:
               statusResults[index].status === 'fulfilled'
                 ? 'in_progress'
-                : 'unknown'
+                : 'unknown',
+            ...position,
+            ...(deactivateOnFinish && {deactivate_previous: true})
           })
         )
 
@@ -336,6 +368,29 @@ export async function run(
           'Create deployment statuses',
           !args.continueOnError
         )
+
+        // Deactivate the previous deployments last: when a new one could not be
+        // started, the previous one is still the one that serves
+        if (!args.autoInactive && !deactivateOnFinish) {
+          const oldestStarted = new Map<string, number>()
+          for (const {environment, id, status} of startedDeployments) {
+            if (status !== 'in_progress') continue
+            oldestStarted.set(
+              environment,
+              Math.min(id, oldestStarted.get(environment) ?? id)
+            )
+          }
+          const deactivateResults = await Promise.allSettled(
+            [...oldestStarted].map(([env, id]) =>
+              deactivateEnvironment(context, env, id)
+            )
+          )
+          reportSettledResults(
+            deactivateResults,
+            'Deactivate environments',
+            !args.continueOnError
+          )
+        }
 
         await summary
           .addHeading('Deployment Started', 3)
@@ -405,17 +460,28 @@ export async function run(
 
         const deployments = parseDeploymentIds(args.deployment)
 
-        if (environmentsUrl && deployments.length !== environmentsUrl.length) {
-          error('deployment_id and env_url must have the same length')
+        if (deployments.length === 0) {
           throw new Error(
-            `Length mismatch: deployment_id has ${deployments.length} items, env_url has ${environmentsUrl.length} items`
+            'deployment_id is an empty list: there is no deployment to finish'
           )
+        }
+
+        if (environmentsUrl) {
+          environmentsUrl = pairUrls(deployments, environmentsUrl)
         }
 
         if (args.dryRun) {
           console.log(
             `[dry-run] would set status "${newStatus}" for ${deployments.length} deployment(s)`
           )
+          const replaced = deployments.flatMap(
+            dep => dep.deactivate_previous ?? []
+          )
+          if (newStatus === 'success' && replaced.length > 0) {
+            console.log(
+              `[dry-run] would deactivate the previous deployments of: ${replaced.join(', ')}`
+            )
+          }
           setOutput(
             'deployment_id',
             JSON.stringify(
@@ -437,11 +503,12 @@ export async function run(
 
         const invalidIds = deployments
           .map(dep => dep.id)
-          .filter(id => !/^\d+$/.test(id))
+          // Above 2^53 a number is rounded: the id of another deployment
+          .filter(id => !/^\d+$/.test(id) || !Number.isSafeInteger(Number(id)))
         if (invalidIds.length > 0) {
           error(`Invalid deployment id(s): ${invalidIds.join(', ')}`)
           throw new Error(
-            `Invalid deployment id(s): ${invalidIds.join(', ')}. Deployment ids must be numeric.`
+            `Invalid deployment id(s): ${invalidIds.join(', ')}. Deployment ids must be numeric, and below 2^53.`
           )
         }
 
@@ -451,7 +518,7 @@ export async function run(
               github.rest.repos.createDeploymentStatus({
                 owner: context.owner,
                 repo: context.repo,
-                deployment_id: parseInt(dep.id, 10),
+                deployment_id: Number(dep.id),
                 state: newStatus,
                 description: args.desc,
                 environment_url: environmentsUrl
@@ -465,12 +532,6 @@ export async function run(
           )
         )
 
-        reportSettledResults(
-          results,
-          'Update deployment statuses',
-          !args.continueOnError
-        )
-
         // Only report the target status for deployments whose update
         // actually succeeded; failed updates are reported as 'unknown'
         const finishedDeployments = deployments.map((dep, i) => ({
@@ -478,7 +539,37 @@ export async function run(
           status: results[i].status === 'fulfilled' ? newStatus : 'unknown'
         }))
 
+        const replaced =
+          newStatus === 'success'
+            ? deployments.filter(
+                (dep, i) =>
+                  dep.deactivate_previous && results[i].status === 'fulfilled'
+              )
+            : []
+        const deactivateResults = await Promise.allSettled(
+          replaced.map(dep =>
+            deactivateEnvironment(
+              context,
+              dep.deactivate_previous as string,
+              Number(dep.id)
+            )
+          )
+        )
+
+        reportSettledResults(
+          results,
+          'Update deployment statuses',
+          !args.continueOnError
+        )
+
         setOutput('deployment_id', JSON.stringify(finishedDeployments))
+
+        reportSettledResults(
+          deactivateResults,
+          'Deactivate environments',
+          !args.continueOnError
+        )
+
         await summary
           .addHeading(`Deployment Finished (${newStatus})`, 3)
           .addTable([
@@ -507,7 +598,9 @@ export async function run(
           console.log(`'${step}' arguments`, args)
         }
 
-        const environments = parseArrayOrString(args.environment)
+        const environments = checkEnvironmentNames(
+          parseArrayOrString(args.environment)
+        )
 
         if (environments.length === 0) {
           console.log('env is an empty list: nothing to deactivate')
@@ -551,7 +644,9 @@ export async function run(
           console.log(`'${step}' arguments`, args)
         }
 
-        const environments = parseArrayOrString(args.environment)
+        const environments = checkEnvironmentNames(
+          parseArrayOrString(args.environment)
+        )
 
         if (environments.length === 0) {
           console.log('env is an empty list: nothing to delete')
