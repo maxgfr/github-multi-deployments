@@ -126,7 +126,22 @@ jobs:
     production_environment: 'true'
     log_url: https://grafana.example.com/d/deployments
     payload: '{"version": "${{ github.sha }}", "deployer": "${{ github.actor }}"}'
+
+- name: Deploy
+  run: ./deploy.sh
+
+- name: Finish production deployment
+  if: always()
+  uses: maxgfr/github-multi-deployments@main
+  with:
+    step: finish
+    token: ${{ secrets.GITHUB_TOKEN }}
+    status: ${{ job.status }}
+    deployment_id: ${{ steps.prod.outputs.deployment_id }}
+    env_url: https://example.com
 ```
+
+With `production_environment: 'true'`, the previous deployment stays active until `finish` reports `success` for the new one: a failed deployment leaves it as it is. For that, pass the `deployment_id` output of `start` unchanged to `finish`. A list of plain IDs updates the statuses but deactivates nothing.
 
 ### Discover environments for a ref
 
@@ -140,7 +155,8 @@ jobs:
     ref: ${{ github.head_ref }}
 
 - name: Use environments
-  run: echo "Found environments: $ENVIRONMENTS"
+  run: |
+    echo "Found environments: $ENVIRONMENTS"
   env:
     ENVIRONMENTS: ${{ steps.envs.outputs.env }}
 ```
@@ -153,25 +169,27 @@ token|string|yes|GitHub token. Use a PAT with `repo` scope for `delete-env`.
 step|string|yes|Step to execute: `start`, `finish`, `deactivate-env`, `delete-env`, `get-env`
 desc|string|no|Description to set in the deployment status.
 ref|string|no|Git ref for the deploy. Defaults to `GITHUB_HEAD_REF` or `GITHUB_REF`.
-repository|string|no|Target a different repository (`owner/repo`). Defaults to the current repository.
-env|string or string[]|no|Environment name(s). JSON array `'["a","b"]'` or single string `'a'`. Required for `start`, `deactivate-env`, `delete-env`.
-deployment_id|string or string[]|no|Deployment ID(s) to update. Required for `finish`.
-env_url|string or string[]|no|Environment URL(s) to set on the deployment status. Must be valid HTTP(S) URLs. For `finish` only.
+repository|string|no|Target a different repository, written exactly `owner/repo`. Defaults to the current repository.
+env|string or string[]|no|Environment name(s). JSON array `'["a","b"]'` or single string `'a'`. Required for `start`, `deactivate-env`, `delete-env`. Empty names, `.` and `..` are refused.
+deployment_id|string or string[]|no|Deployment ID(s) to update: the `deployment_id` output of `start`, one ID or a JSON array. An empty array is refused, and so is an ID above 2^53. Required for `finish`.
+env_url|string or string[]|no|Environment URL(s) to set on the deployment status. Must be valid HTTP(S) URLs, in the order of the `env` input of `start`. Keep listing all of them when `start` could only create some of the deployments: the output of `start` says which URL goes with which deployment. For `finish` only.
 status|string|no|Deployment status: `success`, `failure`, `cancelled`, `error`, `inactive`, `in_progress`, `queued`, `pending`. `cancelled` is not a GitHub API status: it is accepted for backward compatibility and mapped to `inactive`. For `finish` only.
 payload|string|no|JSON metadata attached to the deployment. For `start` only.
-auto_inactive|boolean|no|Leave the previous deployments to GitHub instead of deactivating them in this step. GitHub does it once the new deployment succeeds, and never for a transient (the default) or production environment. For `start` only. Default: `false`.
+auto_inactive|boolean|no|Leave the previous deployments to GitHub instead of having this action deactivate them. GitHub does it once the new deployment succeeds, and never for a transient (the default) or production environment. For `start` only. Default: `false`.
 log_url|string|no|Custom log URL. Defaults to the commit checks page.
 transient_environment|boolean|no|Mark environment as transient. Set `false` for permanent environments like production. Default: `true`.
-production_environment|boolean|no|Mark as production deployment. Default: `false`.
+production_environment|boolean|no|Mark as production deployment. The previous deployments are then deactivated by `finish`, once the new one succeeds, and not by `start`. Default: `false`.
 continue_on_error|boolean|no|Continue with the other environments when some fail, with warnings. `start` still fails when it creates no deployment; the other steps only warn, even when every environment fails. Default: `false`.
 dry_run|boolean|no|Log what would happen without changing anything. `get-env` only reads, so it runs as usual. Default: `false`.
 debug|boolean|no|Print detailed arguments and API responses. Default: `false`.
+
+Boolean inputs accept `true`, `True`, `TRUE`, `false`, `False` and `FALSE`. An empty value means the default. Anything else stops the action before it does anything.
 
 ## Outputs
 
 **Name**|**Type**|**Step**|**Description**
 -----|-----|-----|-----
-deployment_id|string|start|JSON array of deployment objects with IDs, an `environment` field and a `status` field (`in_progress`, or `unknown` when the status creation failed). Also set when only some deployments could be created, so that `finish` can close them.
+deployment_id|string|start|JSON array of deployment objects with IDs, an `environment` field and a `status` field (`in_progress`, or `unknown` when the status creation failed). Also set when only some deployments could be created, so that `finish` can close them. `env_index`, `env_count` and `deactivate_previous` are for the `finish` step.
 deployment_id|string|finish|JSON array of objects with deployment IDs and final statuses. With `continue_on_error`, deployments whose status update failed are reported with status `unknown`.
 env|string|start|The original environment input value
 env|string|get-env|JSON array of environment names for the specified ref (`[]` when there is none; `deactivate-env` and `delete-env` then do nothing)
@@ -192,6 +210,9 @@ The `delete-env` step requires a PAT because the GitHub REST API for deleting en
 
 **Deployment not appearing in GitHub UI?**
 Environments only appear in GitHub after at least one deployment status is created. Make sure the `start` step succeeds (check outputs).
+
+**When are the previous deployments deactivated?**
+By `start`, once the new deployment is started: if it cannot be created, the previous ones stay active. For a production environment, by `finish` when the status is `success`. Deployments started after the current one are left alone.
 
 **API rate limit exceeded?**
 Environments with many historical deployments trigger paginated API calls. For an environment that is neither transient nor production, use `auto_inactive: 'true'` with `transient_environment: 'false'` to skip listing old deployments and let GitHub deactivate them.

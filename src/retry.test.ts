@@ -179,21 +179,27 @@ describe('retry', () => {
     })
 
     it('should cap delay at maxDelayMs', async () => {
-      const fn = jest
-        .fn()
-        .mockRejectedValueOnce(new Error('fail'))
-        .mockResolvedValueOnce('ok')
+      const setTimeoutSpy = jest
+        .spyOn(global, 'setTimeout')
+        .mockImplementation(callback => {
+          callback()
+          return 0 as unknown as NodeJS.Timeout
+        })
+      try {
+        const fn = jest.fn().mockRejectedValue(new Error('fail'))
 
-      const start = Date.now()
-      await withRetry(fn, {
-        maxRetries: 1,
-        baseDelayMs: 1,
-        maxDelayMs: 1
-      })
-      const elapsed = Date.now() - start
-      // Should not take more than 100ms for a 1ms delay
-      expect(elapsed).toBeLessThan(100)
-      expect(fn).toHaveBeenCalledTimes(2)
+        await expect(
+          withRetry(fn, {maxRetries: 4, baseDelayMs: 1000, maxDelayMs: 2500})
+        ).rejects.toThrow('fail')
+
+        // 4000 and 8000 without the cap
+        expect(setTimeoutSpy.mock.calls.map(([, delay]) => delay)).toEqual([
+          1000, 2000, 2500, 2500
+        ])
+        expect(fn).toHaveBeenCalledTimes(5)
+      } finally {
+        setTimeoutSpy.mockRestore()
+      }
     })
   })
 })
