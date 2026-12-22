@@ -51,7 +51,9 @@ export function collectDeploymentContext(): DeploymentContext {
     coreArgs: {
       logsURL:
         getInput('log_url') ||
-        `https://github.com/${owner}/${repo}/commit/${sha}/checks`,
+        // The commit belongs to the repository the workflow runs in, which is
+        // not the target one when `repository` is set
+        `${process.env.GITHUB_SERVER_URL || 'https://github.com'}/${context.repo.owner}/${context.repo.repo}/commit/${sha}/checks`,
       desc: getInput('desc'),
       isDebug: getInput('debug') === 'true',
       dryRun: getInput('dry_run') === 'true',

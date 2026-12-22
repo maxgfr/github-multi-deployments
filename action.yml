@@ -41,7 +41,7 @@ inputs:
     description: JSON payload with extra information about the deployment. (For `start` only)
   auto_inactive:
     required: false
-    description: "Automatically mark previous deployments as inactive via GitHub API, skipping manual deactivation. Set to 'true' to enable. (For `start` only)"
+    description: "Leave the previous deployments to GitHub instead of deactivating them in this step. GitHub does it once the new deployment succeeds, and never for a transient or production environment. Set to 'true' to enable. (For `start` only)"
     default: 'false'
   log_url:
     required: false

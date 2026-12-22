@@ -35,15 +35,16 @@ export enum Step {
 /**
  * Safely parse a JSON string that may be an array or a single value
  * @param input - The JSON string to parse
- * @returns The parsed value as an array, or the original string if parsing fails
+ * @returns The parsed value as an array, or the original string if parsing fails.
+ *   `[]` is an empty list: it is what `get-env` outputs when it finds nothing.
  */
 export function parseArrayOrString(input: string): string[] {
   try {
     const parsed = JSON.parse(input)
-    if (Array.isArray(parsed) && parsed.length > 0) {
+    if (Array.isArray(parsed)) {
       return parsed
     }
-    // If it's an empty array or not an array, return as single element
+    // If it's not an array, return as single element
     return [input]
   } catch {
     // If parsing fails, treat as single string value
@@ -143,6 +144,18 @@ function reportSettledResults(
   return true
 }
 
+/** The environments whose operation succeeded, for the job summary. */
+function succeeded(
+  environments: string[],
+  results: PromiseSettledResult<unknown>[]
+): string {
+  return (
+    environments
+      .filter((_, i) => results[i].status === 'fulfilled')
+      .join(', ') || 'none'
+  )
+}
+
 export async function run(
   step: Step,
   context: DeploymentContext
@@ -165,6 +178,19 @@ export async function run(
 
         if (args.isDebug) {
           console.log(`Environment(s) : ${environments}`)
+        }
+
+        if (environments.length === 0) {
+          throw new Error('env is an empty list: there is nothing to deploy to')
+        }
+
+        if (
+          args.autoInactive &&
+          (args.transientEnvironment || args.productionEnvironment)
+        ) {
+          warning(
+            'auto_inactive has no effect here: GitHub never deactivates the previous deployments of a transient or production environment. Leave auto_inactive out to have this action deactivate them, or set transient_environment to false.'
+          )
         }
 
         if (args.dryRun) {
@@ -217,8 +243,7 @@ export async function run(
               description: args.desc,
               transient_environment: args.transientEnvironment,
               production_environment: args.productionEnvironment,
-              payload: args.payload || '',
-              ...(args.autoInactive && {auto_inactive: true})
+              payload: args.payload || ''
             })
           )
         )
@@ -251,6 +276,20 @@ export async function run(
               `Partial failure: could not create deployments for: ${failedEnvs.join(', ')}`
             )
           } else {
+            // The ones that were created exist: without their ids, a finish
+            // step could not close them and they would stay pending forever
+            if (createdDeployments.length > 0) {
+              setOutput(
+                'deployment_id',
+                JSON.stringify(
+                  createdDeployments.map(({env, deployment}) => ({
+                    ...deployment.data,
+                    environment: env,
+                    status: 'unknown'
+                  }))
+                )
+              )
+            }
             throw new Error(
               `Failed to create deployments for: ${failedEnvs.join(', ')}`
             )
@@ -278,12 +317,6 @@ export async function run(
           )
         )
 
-        reportSettledResults(
-          statusResults,
-          'Create deployment statuses',
-          !args.continueOnError
-        )
-
         const startedDeployments = createdDeployments.map(
           ({env, deployment}, index) => ({
             ...deployment.data,
@@ -297,6 +330,13 @@ export async function run(
 
         setOutput('deployment_id', JSON.stringify(startedDeployments))
         setOutput('env', args.environment)
+
+        reportSettledResults(
+          statusResults,
+          'Create deployment statuses',
+          !args.continueOnError
+        )
+
         await summary
           .addHeading('Deployment Started', 3)
           .addTable([
@@ -469,6 +509,11 @@ export async function run(
 
         const environments = parseArrayOrString(args.environment)
 
+        if (environments.length === 0) {
+          console.log('env is an empty list: nothing to deactivate')
+          break
+        }
+
         if (args.dryRun) {
           console.log(
             `[dry-run] would deactivate environments: ${environments.join(', ')}`
@@ -491,7 +536,7 @@ export async function run(
         )
         await summary
           .addHeading('Environments Deactivated', 3)
-          .addRaw(environments.join(', '))
+          .addRaw(succeeded(environments, results))
           .write()
         break
       }
@@ -507,6 +552,11 @@ export async function run(
         }
 
         const environments = parseArrayOrString(args.environment)
+
+        if (environments.length === 0) {
+          console.log('env is an empty list: nothing to delete')
+          break
+        }
 
         if (args.dryRun) {
           console.log(
@@ -538,7 +588,7 @@ export async function run(
         )
         await summary
           .addHeading('Environments Deleted', 3)
-          .addRaw(environments.join(', '))
+          .addRaw(succeeded(environments, deleteResults))
           .write()
         break
       }

@@ -260,7 +260,9 @@ describe('collectDeploymentContext', () => {
     expect(ctx.coreArgs.productionEnvironment).toBe(true)
   })
 
-  it('should construct logsURL with custom repository', () => {
+  // The commit is the one of the workflow: it does not exist in the target
+  // repository, where the link would be a 404
+  it('should keep logsURL on the current repository with a custom repository', () => {
     setupInputs({
       token: 'test-token',
       repository: 'other-owner/other-repo'
@@ -269,7 +271,21 @@ describe('collectDeploymentContext', () => {
     const ctx = collectDeploymentContext()
 
     expect(ctx.coreArgs.logsURL).toBe(
-      'https://github.com/other-owner/other-repo/commit/test-sha-123/checks'
+      'https://github.com/default-owner/default-repo/commit/test-sha-123/checks'
     )
+  })
+
+  it('should construct logsURL on the server of the workflow', () => {
+    const previous = process.env.GITHUB_SERVER_URL
+    process.env.GITHUB_SERVER_URL = 'https://ghe.example.com'
+    try {
+      setupInputs({token: 'test-token'})
+      expect(collectDeploymentContext().coreArgs.logsURL).toBe(
+        'https://ghe.example.com/default-owner/default-repo/commit/test-sha-123/checks'
+      )
+    } finally {
+      if (previous === undefined) delete process.env.GITHUB_SERVER_URL
+      else process.env.GITHUB_SERVER_URL = previous
+    }
   })
 })

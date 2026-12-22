@@ -31,7 +31,7 @@ jest.mock('./retry', () => ({
   withRetry: jest.fn((fn: () => Promise<any>) => fn())
 }))
 
-import {getInput, setOutput, setFailed} from '@actions/core'
+import {getInput, setOutput, setFailed, warning} from '@actions/core'
 import {Step, run, parseArrayOrString, parseDeploymentIds} from './steps'
 import deactivateEnvironment from './deactivate'
 import getEnvByRef from './get-env'
@@ -116,8 +116,8 @@ describe('steps', () => {
       expect(parseArrayOrString('hello')).toEqual(['hello'])
     })
 
-    it('should return input as single element for empty array', () => {
-      expect(parseArrayOrString('[]')).toEqual(['[]'])
+    it('should return an empty list for the empty array get-env outputs', () => {
+      expect(parseArrayOrString('[]')).toEqual([])
     })
 
     it('should return input as single element for non-array JSON', () => {
@@ -312,7 +312,62 @@ describe('steps', () => {
 
       expect(deactivateEnvironment).not.toHaveBeenCalled()
       expect(mockGithub.rest.repos.createDeployment).toHaveBeenCalledWith(
-        expect.objectContaining({auto_inactive: true})
+        // it is a parameter of deployment statuses: here GitHub ignores it
+        expect.not.objectContaining({auto_inactive: expect.anything()})
+      )
+    })
+
+    it.each([
+      [{transientEnvironment: true}, true],
+      [{transientEnvironment: false, productionEnvironment: true}, true],
+      [{transientEnvironment: false}, false]
+    ])(
+      'should warn when auto_inactive cannot work (%j)',
+      async (flags, warned) => {
+        mockInputs({env: 'production', ref: 'main'})
+        await run(
+          Step.Start,
+          createMockContext({coreArgs: {autoInactive: true, ...flags}})
+        )
+        expect((warning as jest.Mock).mock.calls.length > 0).toBe(warned)
+        expect(mockSetFailed).not.toHaveBeenCalled()
+      }
+    )
+
+    it('should not create a deployment for an empty list of environments', async () => {
+      const context = createMockContext()
+      mockInputs({env: '[]', ref: 'main'})
+      await run(Step.Start, context)
+      expect(context.github.rest.repos.createDeployment).not.toHaveBeenCalled()
+      expect(mockSetFailed).toHaveBeenCalledWith(
+        expect.stringContaining('empty list')
+      )
+    })
+
+    it('should output the deployments that exist when the step fails', async () => {
+      const mockGithub = createMockGithub()
+      mockGithub.rest.repos.createDeployment
+        .mockResolvedValueOnce({data: {id: 7}})
+        .mockRejectedValueOnce(new Error('API error'))
+      mockInputs({env: '["a","b"]', ref: 'main'})
+      await run(Step.Start, createMockContext({github: mockGithub}))
+      expect(mockSetFailed).toHaveBeenCalled()
+      expect(mockSetOutput).toHaveBeenCalledWith(
+        'deployment_id',
+        JSON.stringify([{id: 7, environment: 'a', status: 'unknown'}])
+      )
+
+      jest.clearAllMocks()
+      const statusFails = createMockGithub()
+      statusFails.rest.repos.createDeploymentStatus.mockRejectedValue(
+        new Error('API error')
+      )
+      mockInputs({env: 'a', ref: 'main'})
+      await run(Step.Start, createMockContext({github: statusFails}))
+      expect(mockSetFailed).toHaveBeenCalled()
+      expect(mockSetOutput).toHaveBeenCalledWith(
+        'deployment_id',
+        expect.stringContaining('"status":"unknown"')
       )
     })
 
@@ -1149,7 +1204,37 @@ describe('steps', () => {
     })
   })
 
+  it.each([Step.DeactivateEnv, Step.DeleteEnv])(
+    'should do nothing for an empty list of environments (%s)',
+    async step => {
+      const context = createMockContext()
+      mockInputs({env: '[]'})
+      await run(step, context)
+      expect(deactivateEnvironment).not.toHaveBeenCalled()
+      expect(
+        context.github.rest.repos.deleteAnEnvironment
+      ).not.toHaveBeenCalled()
+      expect(mockSetFailed).not.toHaveBeenCalled()
+    }
+  )
+
   describe('run - DeleteEnv step', () => {
+    it('should not list as deleted an environment that could not be', async () => {
+      const mockGithub = createMockGithub()
+      mockGithub.rest.repos.deleteAnEnvironment
+        .mockRejectedValueOnce(new Error('403'))
+        .mockResolvedValueOnce({})
+      mockInputs({env: '["a","b"]'})
+      await run(
+        Step.DeleteEnv,
+        createMockContext({
+          github: mockGithub,
+          coreArgs: {continueOnError: true}
+        })
+      )
+      expect(mockSummary.addRaw).toHaveBeenCalledWith('b')
+    })
+
     it('should delete environments', async () => {
       const mockGithub = createMockGithub()
       const context = createMockContext({github: mockGithub})
