@@ -66,7 +66,12 @@ describe('getEnvByRef', () => {
 
     expect(context.github.paginate).toHaveBeenCalledWith(
       context.github.rest.repos.listDeployments,
-      {owner: 'test-owner', repo: 'test-repo', ref: 'feature-branch'}
+      {
+        owner: 'test-owner',
+        repo: 'test-repo',
+        ref: 'feature-branch',
+        per_page: 100
+      }
     )
   })
 

@@ -19,7 +19,8 @@ async function getEnvByRef(
     client.paginate(client.rest.repos.listDeployments, {
       owner,
       repo,
-      ref
+      ref,
+      per_page: 100
     })
   )
 

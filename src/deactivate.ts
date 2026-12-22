@@ -29,7 +29,8 @@ async function deactivateEnvironment(
     client.paginate(client.rest.repos.listDeployments, {
       owner,
       repo,
-      environment
+      environment,
+      per_page: 100
     })
   )
 

@@ -118,7 +118,12 @@ describe('deactivateEnvironment', () => {
 
     expect(context.github.paginate).toHaveBeenCalledWith(
       context.github.rest.repos.listDeployments,
-      {owner: 'test-owner', repo: 'test-repo', environment: 'staging'}
+      {
+        owner: 'test-owner',
+        repo: 'test-repo',
+        environment: 'staging',
+        per_page: 100
+      }
     )
   })
 
