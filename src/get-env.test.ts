@@ -48,6 +48,13 @@ describe('getEnvByRef', () => {
     expect(result).toEqual([])
   })
 
+  // GitHub ignores an empty ref and lists the deployments of every branch
+  it('should refuse an empty ref', async () => {
+    const context = createMockContext()
+    await expect(getEnvByRef(context, '')).rejects.toThrow('no ref')
+    expect(context.github.paginate).not.toHaveBeenCalled()
+  })
+
   it('should return unique environment names', async () => {
     const context = createMockContext()
     ;(context.github.paginate as unknown as jest.Mock).mockResolvedValue([

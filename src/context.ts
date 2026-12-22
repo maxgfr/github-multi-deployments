@@ -1,6 +1,8 @@
 import {getInput} from '@actions/core'
 import {context, getOctokit} from '@actions/github'
 import {GitHub} from '@actions/github/lib/utils'
+import {failOnIncompleteResponses} from './complete-responses'
+import {getBoolean, parseRepository} from './inputs'
 import type {CoreArgs} from './types'
 
 /**
@@ -25,22 +27,19 @@ export interface DeploymentContext {
  * Collects and validates deployment context from GitHub Actions environment.
  *
  * @returns Deployment context with GitHub client and repository information
- * @throws Error if repository format is invalid
+ * @throws Error if the repository or a boolean input is invalid
  */
 export function collectDeploymentContext(): DeploymentContext {
   const {sha} = context
 
   const customRepository = getInput('repository', {required: false})
 
-  const [owner, repo] = customRepository
-    ? customRepository.split('/')
-    : [context.repo.owner, context.repo.repo]
-
-  if (!owner || !repo) {
-    throw new Error(`invalid target repository: ${owner}/${repo}`)
-  }
+  const {owner, repo} = parseRepository(
+    customRepository || `${context.repo.owner}/${context.repo.repo}`
+  )
 
   const github = getOctokit(getInput('token', {required: true}))
+  failOnIncompleteResponses(github)
 
   return {
     ref: process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF || '',
@@ -55,13 +54,13 @@ export function collectDeploymentContext(): DeploymentContext {
         // not the target one when `repository` is set
         `${process.env.GITHUB_SERVER_URL || 'https://github.com'}/${context.repo.owner}/${context.repo.repo}/commit/${sha}/checks`,
       desc: getInput('desc'),
-      isDebug: getInput('debug') === 'true',
-      dryRun: getInput('dry_run') === 'true',
+      isDebug: getBoolean('debug', false),
+      dryRun: getBoolean('dry_run', false),
       payload: getInput('payload') || undefined,
-      autoInactive: getInput('auto_inactive') === 'true',
-      transientEnvironment: getInput('transient_environment') !== 'false',
-      productionEnvironment: getInput('production_environment') === 'true',
-      continueOnError: getInput('continue_on_error') === 'true'
+      autoInactive: getBoolean('auto_inactive', false),
+      transientEnvironment: getBoolean('transient_environment', true),
+      productionEnvironment: getBoolean('production_environment', false),
+      continueOnError: getBoolean('continue_on_error', false)
     }
   }
 }

@@ -2,6 +2,7 @@
 
 const mockOctokit = {
   rest: {repos: {}},
+  hook: {wrap: jest.fn()},
   paginate: jest.fn()
 }
 
@@ -86,16 +87,67 @@ describe('collectDeploymentContext', () => {
     )
   })
 
-  it('should handle repository with extra path segments', () => {
-    setupInputs({
-      token: 'test-token',
-      repository: 'my-org/my-repo/extra'
+  it.each([
+    'my-org/my-repo/extra',
+    'my-org/my-repo/',
+    'my-org/..',
+    '../my-repo',
+    './my-repo',
+    'my-org/my repo',
+    'https://github.com/my-org/my-repo'
+  ])('should reject the repository %j instead of guessing', repository => {
+    setupInputs({token: 'test-token', repository})
+
+    expect(() => collectDeploymentContext()).toThrow(
+      'invalid target repository'
+    )
+  })
+
+  it('should make incomplete API responses fail', () => {
+    setupInputs({token: 'test-token'})
+
+    collectDeploymentContext()
+
+    expect(mockOctokit.hook.wrap).toHaveBeenCalledWith(
+      'request',
+      expect.any(Function)
+    )
+  })
+
+  const flags = [
+    ['debug', 'isDebug', false],
+    ['dry_run', 'dryRun', false],
+    ['auto_inactive', 'autoInactive', false],
+    ['transient_environment', 'transientEnvironment', true],
+    ['production_environment', 'productionEnvironment', false],
+    ['continue_on_error', 'continueOnError', false]
+  ] as const
+
+  describe.each(flags)('boolean input %s', (input, key, defaultValue) => {
+    it.each([
+      ['true', true],
+      ['True', true],
+      ['TRUE', true],
+      ['false', false],
+      ['False', false],
+      ['FALSE', false],
+      ['', defaultValue]
+    ])('should read %j as %s', (value, expected) => {
+      setupInputs({token: 'test-token', [input]: value})
+
+      expect(collectDeploymentContext().coreArgs[key]).toBe(expected)
     })
 
-    const ctx = collectDeploymentContext()
+    it.each(['yes', '1', 'tRUE', 'truee', '0', 'no'])(
+      'should reject %j',
+      value => {
+        setupInputs({token: 'test-token', [input]: value})
 
-    expect(ctx.owner).toBe('my-org')
-    expect(ctx.repo).toBe('my-repo')
+        expect(() => collectDeploymentContext()).toThrow(
+          `Invalid value for ${input}: "${value}"`
+        )
+      }
+    )
   })
 
   it('should throw for repository with trailing slash', () => {

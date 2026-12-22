@@ -15,6 +15,11 @@ async function getEnvByRef(
 ): Promise<string[]> {
   const {github: client, owner, repo} = context
 
+  if (!ref) {
+    // Without a ref, GitHub lists the deployments of every branch
+    throw new Error('no ref to look for: set the ref input')
+  }
+
   const deployments = await withRetry(() =>
     client.paginate(client.rest.repos.listDeployments, {
       owner,
