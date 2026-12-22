@@ -1,6 +1,52 @@
 require('./sourcemap-register.js');/******/ (() => { // webpackBootstrap
 /******/ 	var __webpack_modules__ = ({
 
+/***/ 8752
+(__unused_webpack_module, exports) {
+
+"use strict";
+
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.failOnIncompleteResponses = failOnIncompleteResponses;
+/**
+ * Makes an incomplete answer an error. Octokit hides two of them: its
+ * pagination reads HTTP 409 as an empty last page, and a JSON body that cannot
+ * be parsed becomes an empty string, then an empty list.
+ */
+function failOnIncompleteResponses(client) {
+    client.hook.wrap('request', (request, options) => __awaiter(this, void 0, void 0, function* () {
+        var _a;
+        const target = `${options.method} ${options.url}`;
+        let response;
+        try {
+            response = yield request(options);
+        }
+        catch (err) {
+            if (err.status === 409) {
+                throw new Error(`${target} failed: HTTP 409 ${err.message}`);
+            }
+            throw err;
+        }
+        if (typeof response.data === 'string' &&
+            ((_a = response.headers['content-type']) !== null && _a !== void 0 ? _a : '').includes('application/json')) {
+            throw new Error(`${target} returned a response that is not valid JSON`);
+        }
+        return response;
+    }));
+}
+
+
+/***/ },
+
 /***/ 2487
 (__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -10,22 +56,20 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.collectDeploymentContext = collectDeploymentContext;
 const core_1 = __nccwpck_require__(6620);
 const github_1 = __nccwpck_require__(110);
+const complete_responses_1 = __nccwpck_require__(8752);
+const inputs_1 = __nccwpck_require__(8027);
 /**
  * Collects and validates deployment context from GitHub Actions environment.
  *
  * @returns Deployment context with GitHub client and repository information
- * @throws Error if repository format is invalid
+ * @throws Error if the repository or a boolean input is invalid
  */
 function collectDeploymentContext() {
     const { sha } = github_1.context;
     const customRepository = (0, core_1.getInput)('repository', { required: false });
-    const [owner, repo] = customRepository
-        ? customRepository.split('/')
-        : [github_1.context.repo.owner, github_1.context.repo.repo];
-    if (!owner || !repo) {
-        throw new Error(`invalid target repository: ${owner}/${repo}`);
-    }
+    const { owner, repo } = (0, inputs_1.parseRepository)(customRepository || `${github_1.context.repo.owner}/${github_1.context.repo.repo}`);
     const github = (0, github_1.getOctokit)((0, core_1.getInput)('token', { required: true }));
+    (0, complete_responses_1.failOnIncompleteResponses)(github);
     return {
         ref: process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF || '',
         sha,
@@ -38,13 +82,13 @@ function collectDeploymentContext() {
                 // not the target one when `repository` is set
                 `${process.env.GITHUB_SERVER_URL || 'https://github.com'}/${github_1.context.repo.owner}/${github_1.context.repo.repo}/commit/${sha}/checks`,
             desc: (0, core_1.getInput)('desc'),
-            isDebug: (0, core_1.getInput)('debug') === 'true',
-            dryRun: (0, core_1.getInput)('dry_run') === 'true',
+            isDebug: (0, inputs_1.getBoolean)('debug', false),
+            dryRun: (0, inputs_1.getBoolean)('dry_run', false),
             payload: (0, core_1.getInput)('payload') || undefined,
-            autoInactive: (0, core_1.getInput)('auto_inactive') === 'true',
-            transientEnvironment: (0, core_1.getInput)('transient_environment') !== 'false',
-            productionEnvironment: (0, core_1.getInput)('production_environment') === 'true',
-            continueOnError: (0, core_1.getInput)('continue_on_error') === 'true'
+            autoInactive: (0, inputs_1.getBoolean)('auto_inactive', false),
+            transientEnvironment: (0, inputs_1.getBoolean)('transient_environment', true),
+            productionEnvironment: (0, inputs_1.getBoolean)('production_environment', false),
+            continueOnError: (0, inputs_1.getBoolean)('continue_on_error', false)
         }
     };
 }
@@ -75,18 +119,23 @@ const retry_1 = __nccwpck_require__(6121);
  *
  * @param context - The deployment context containing GitHub client and repository info
  * @param environment - The name of the environment to deactivate
+ * @param before - Only deactivate the deployments older than this one
  * @returns Promise that resolves when all deployments are deactivated
  */
-function deactivateEnvironment(context, environment) {
+function deactivateEnvironment(context, environment, before) {
     return __awaiter(this, void 0, void 0, function* () {
         const { github: client, owner, repo } = context;
         const { dryRun } = context.coreArgs;
-        const deployments = yield (0, retry_1.withRetry)(() => client.paginate(client.rest.repos.listDeployments, {
+        const listed = yield (0, retry_1.withRetry)(() => client.paginate(client.rest.repos.listDeployments, {
             owner,
             repo,
             environment,
             per_page: 100
         }));
+        // Ids grow with time. A deployment started later, by a concurrent run, stays
+        const deployments = before === undefined
+            ? listed
+            : listed.filter(deployment => deployment.id < before);
         const existing = deployments.length;
         if (existing < 1) {
             console.log(`found no existing deployments for env ${environment}`);
@@ -168,6 +217,10 @@ const retry_1 = __nccwpck_require__(6121);
 function getEnvByRef(context, ref) {
     return __awaiter(this, void 0, void 0, function* () {
         const { github: client, owner, repo } = context;
+        if (!ref) {
+            // Without a ref, GitHub lists the deployments of every branch
+            throw new Error('no ref to look for: set the ref input');
+        }
         const deployments = yield (0, retry_1.withRetry)(() => client.paginate(client.rest.repos.listDeployments, {
             owner,
             repo,
@@ -184,6 +237,70 @@ function getEnvByRef(context, ref) {
     });
 }
 exports["default"] = getEnvByRef;
+
+
+/***/ },
+
+/***/ 8027
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.getBoolean = getBoolean;
+exports.parseRepository = parseRepository;
+exports.checkEnvironmentNames = checkEnvironmentNames;
+const core_1 = __nccwpck_require__(6620);
+/**
+ * Reads a boolean input: the forms of the YAML core schema that GitHub accepts,
+ * and nothing else. A typo in `dry_run` must never mean "really do it".
+ *
+ * @param name - The name of the input
+ * @param defaultValue - Used when the input is empty, as it is when a workflow
+ *   passes an expression that has no value for the current event
+ * @throws Error for any other value
+ */
+function getBoolean(name, defaultValue) {
+    const value = (0, core_1.getInput)(name);
+    if (value === '')
+        return defaultValue;
+    if (['true', 'True', 'TRUE'].includes(value))
+        return true;
+    if (['false', 'False', 'FALSE'].includes(value))
+        return false;
+    throw new Error(`Invalid value for ${name}: "${value}". Use one of: true, True, TRUE, false, False, FALSE`);
+}
+/**
+ * Splits `owner/repo`. Both names go into every API path, where `.` and `..`
+ * would be resolved like in a file path and reach another endpoint.
+ */
+function parseRepository(input) {
+    var _a;
+    const [, owner, repo] = (_a = /^([\w.-]+)\/([\w.-]+)$/.exec(input)) !== null && _a !== void 0 ? _a : [];
+    if (!owner || !repo || isDotSegment(owner) || isDotSegment(repo)) {
+        throw new Error(`invalid target repository: "${input}". Expected format: owner/repo`);
+    }
+    return { owner, repo };
+}
+/**
+ * Checks the names of the environments before any of them is touched.
+ * An empty name would match every deployment of the repository, and `..` would
+ * turn the deletion of an environment into the deletion of the repository.
+ */
+function checkEnvironmentNames(environments) {
+    return environments.map(value => {
+        const name = typeof value === 'number' ? String(value) : value;
+        if (typeof name !== 'string' ||
+            name.trim() === '' ||
+            isDotSegment(name.trim())) {
+            throw new Error(`Invalid environment name: ${JSON.stringify(value)}. Expected a non-empty string other than "." and ".."`);
+        }
+        return name;
+    });
+}
+function isDotSegment(value) {
+    return value === '.' || value === '..';
+}
 
 
 /***/ },
@@ -352,6 +469,7 @@ exports.run = run;
 const core_1 = __nccwpck_require__(6620);
 const deactivate_1 = __importDefault(__nccwpck_require__(652));
 const get_env_1 = __importDefault(__nccwpck_require__(5486));
+const inputs_1 = __nccwpck_require__(8027);
 const url_1 = __nccwpck_require__(3677);
 const retry_1 = __nccwpck_require__(6121);
 const types_1 = __nccwpck_require__(3153);
@@ -395,10 +513,14 @@ function toDeploymentData(dep) {
         if (!('id' in obj)) {
             throw new Error(`Deployment object missing required 'id' field: ${JSON.stringify(dep)}. Expected format: {"id": "123"} or {"id": "123", "deployment_url": "https://..."}`);
         }
-        return {
-            id: String(obj.id),
-            deployment_url: typeof obj.deployment_url === 'string' ? obj.deployment_url : ''
-        };
+        return Object.assign(Object.assign({ id: String(obj.id), deployment_url: typeof obj.deployment_url === 'string' ? obj.deployment_url : '' }, (typeof obj.env_index === 'number' &&
+            typeof obj.env_count === 'number' && {
+            env_index: obj.env_index,
+            env_count: obj.env_count
+        })), (obj.deactivate_previous === true &&
+            typeof obj.environment === 'string' && {
+            deactivate_previous: obj.environment
+        }));
     }
     throw new Error(`Invalid deployment data: ${JSON.stringify(dep)}. Expected a number, string, or object with an 'id' field.`);
 }
@@ -417,7 +539,7 @@ function parseDeploymentIds(input) {
     }
     // Handle single value (string or number)
     if (typeof parsed === 'string' || typeof parsed === 'number') {
-        return [{ id: String(parsed), deployment_url: '' }];
+        return [toDeploymentData(parsed)];
     }
     // Handle array of deployment objects
     if (Array.isArray(parsed)) {
@@ -453,6 +575,23 @@ function reportSettledResults(results, label, throwOnFailure = true) {
     }
     return true;
 }
+/**
+ * Pair each deployment with its URL. When `start` could not create all the
+ * deployments, env_url still lists every environment: use the position that
+ * `start` recorded for each of them.
+ */
+function pairUrls(deployments, urls) {
+    if (deployments.length === urls.length)
+        return urls;
+    const paired = deployments.map(dep => dep.env_count === urls.length && dep.env_index !== undefined
+        ? urls[dep.env_index]
+        : undefined);
+    if (!paired.every(url => url !== undefined)) {
+        (0, core_1.error)('deployment_id and env_url must have the same length');
+        throw new Error(`Length mismatch: deployment_id has ${deployments.length} items, env_url has ${urls.length} items`);
+    }
+    return paired;
+}
 /** The environments whose operation succeeded, for the job summary. */
 function succeeded(environments, results) {
     return (environments
@@ -461,6 +600,7 @@ function succeeded(environments, results) {
 }
 function run(step, context) {
     return __awaiter(this, void 0, void 0, function* () {
+        var _a;
         const { github } = context;
         try {
             switch (step) {
@@ -469,7 +609,7 @@ function run(step, context) {
                     if (args.isDebug) {
                         console.log(`'${step}' arguments`, args);
                     }
-                    const environments = parseArrayOrString(args.environment);
+                    const environments = (0, inputs_1.checkEnvironmentNames)(parseArrayOrString(args.environment));
                     if (args.isDebug) {
                         console.log(`Environment(s) : ${environments}`);
                     }
@@ -500,11 +640,9 @@ function run(step, context) {
                             .write();
                         break;
                     }
-                    // Deactivate existing deployments unless auto_inactive is enabled
-                    if (!args.autoInactive) {
-                        const deactivateResults = yield Promise.allSettled(environments.map(env => (0, deactivate_1.default)(context, env)));
-                        reportSettledResults(deactivateResults, 'Deactivate environments', !args.continueOnError);
-                    }
+                    // The previous production deployment serves until this one succeeds:
+                    // `finish` deactivates it then
+                    const deactivateOnFinish = !args.autoInactive && args.productionEnvironment;
                     // Create new deployments.
                     // createDeployment is not idempotent, so it is intentionally not retried:
                     // a timeout after a server-side success would create duplicate deployments.
@@ -528,6 +666,7 @@ function run(step, context) {
                         if (result.status === 'fulfilled') {
                             createdDeployments.push({
                                 env: environments[index],
+                                position: { env_index: index, env_count: environments.length },
                                 deployment: result.value
                             });
                         }
@@ -544,7 +683,7 @@ function run(step, context) {
                             // The ones that were created exist: without their ids, a finish
                             // step could not close them and they would stay pending forever
                             if (createdDeployments.length > 0) {
-                                (0, core_1.setOutput)('deployment_id', JSON.stringify(createdDeployments.map(({ env, deployment }) => (Object.assign(Object.assign({}, deployment.data), { environment: env, status: 'unknown' })))));
+                                (0, core_1.setOutput)('deployment_id', JSON.stringify(createdDeployments.map(({ env, position, deployment }) => (Object.assign(Object.assign(Object.assign({}, deployment.data), { environment: env, status: 'unknown' }), position)))));
                             }
                             throw new Error(`Failed to create deployments for: ${failedEnvs.join(', ')}`);
                         }
@@ -562,12 +701,24 @@ function run(step, context) {
                         description: args.desc,
                         log_url: args.logsURL
                     }))));
-                    const startedDeployments = createdDeployments.map(({ env, deployment }, index) => (Object.assign(Object.assign({}, deployment.data), { environment: env, status: statusResults[index].status === 'fulfilled'
+                    const startedDeployments = createdDeployments.map(({ env, position, deployment }, index) => (Object.assign(Object.assign(Object.assign(Object.assign({}, deployment.data), { environment: env, status: statusResults[index].status === 'fulfilled'
                             ? 'in_progress'
-                            : 'unknown' })));
+                            : 'unknown' }), position), (deactivateOnFinish && { deactivate_previous: true }))));
                     (0, core_1.setOutput)('deployment_id', JSON.stringify(startedDeployments));
                     (0, core_1.setOutput)('env', args.environment);
                     reportSettledResults(statusResults, 'Create deployment statuses', !args.continueOnError);
+                    // Deactivate the previous deployments last: when a new one could not be
+                    // started, the previous one is still the one that serves
+                    if (!args.autoInactive && !deactivateOnFinish) {
+                        const oldestStarted = new Map();
+                        for (const { environment, id, status } of startedDeployments) {
+                            if (status !== 'in_progress')
+                                continue;
+                            oldestStarted.set(environment, Math.min(id, (_a = oldestStarted.get(environment)) !== null && _a !== void 0 ? _a : id));
+                        }
+                        const deactivateResults = yield Promise.allSettled([...oldestStarted].map(([env, id]) => (0, deactivate_1.default)(context, env, id)));
+                        reportSettledResults(deactivateResults, 'Deactivate environments', !args.continueOnError);
+                    }
                     yield core_1.summary
                         .addHeading('Deployment Started', 3)
                         .addTable([
@@ -614,12 +765,18 @@ function run(step, context) {
                     // GitHub API status: it is mapped to 'inactive' before calling the API
                     const newStatus = (0, types_1.toApiDeploymentStatus)(args.status);
                     const deployments = parseDeploymentIds(args.deployment);
-                    if (environmentsUrl && deployments.length !== environmentsUrl.length) {
-                        (0, core_1.error)('deployment_id and env_url must have the same length');
-                        throw new Error(`Length mismatch: deployment_id has ${deployments.length} items, env_url has ${environmentsUrl.length} items`);
+                    if (deployments.length === 0) {
+                        throw new Error('deployment_id is an empty list: there is no deployment to finish');
+                    }
+                    if (environmentsUrl) {
+                        environmentsUrl = pairUrls(deployments, environmentsUrl);
                     }
                     if (args.dryRun) {
                         console.log(`[dry-run] would set status "${newStatus}" for ${deployments.length} deployment(s)`);
+                        const replaced = deployments.flatMap(dep => { var _a; return (_a = dep.deactivate_previous) !== null && _a !== void 0 ? _a : []; });
+                        if (newStatus === 'success' && replaced.length > 0) {
+                            console.log(`[dry-run] would deactivate the previous deployments of: ${replaced.join(', ')}`);
+                        }
                         (0, core_1.setOutput)('deployment_id', JSON.stringify(deployments.map(dep => ({ id: dep.id, status: newStatus }))));
                         yield core_1.summary
                             .addHeading(`[Dry Run] Deployment Finished (${newStatus})`, 3)
@@ -635,15 +792,16 @@ function run(step, context) {
                     }
                     const invalidIds = deployments
                         .map(dep => dep.id)
-                        .filter(id => !/^\d+$/.test(id));
+                        // Above 2^53 a number is rounded: the id of another deployment
+                        .filter(id => !/^\d+$/.test(id) || !Number.isSafeInteger(Number(id)));
                     if (invalidIds.length > 0) {
                         (0, core_1.error)(`Invalid deployment id(s): ${invalidIds.join(', ')}`);
-                        throw new Error(`Invalid deployment id(s): ${invalidIds.join(', ')}. Deployment ids must be numeric.`);
+                        throw new Error(`Invalid deployment id(s): ${invalidIds.join(', ')}. Deployment ids must be numeric, and below 2^53.`);
                     }
                     const results = yield Promise.allSettled(deployments.map((dep, i) => (0, retry_1.withRetry)(() => github.rest.repos.createDeploymentStatus({
                         owner: context.owner,
                         repo: context.repo,
-                        deployment_id: parseInt(dep.id, 10),
+                        deployment_id: Number(dep.id),
                         state: newStatus,
                         description: args.desc,
                         environment_url: environmentsUrl
@@ -653,14 +811,19 @@ function run(step, context) {
                                 : '',
                         log_url: args.logsURL
                     }))));
-                    reportSettledResults(results, 'Update deployment statuses', !args.continueOnError);
                     // Only report the target status for deployments whose update
                     // actually succeeded; failed updates are reported as 'unknown'
                     const finishedDeployments = deployments.map((dep, i) => ({
                         id: dep.id,
                         status: results[i].status === 'fulfilled' ? newStatus : 'unknown'
                     }));
+                    const replaced = newStatus === 'success'
+                        ? deployments.filter((dep, i) => dep.deactivate_previous && results[i].status === 'fulfilled')
+                        : [];
+                    const deactivateResults = yield Promise.allSettled(replaced.map(dep => (0, deactivate_1.default)(context, dep.deactivate_previous, Number(dep.id))));
+                    reportSettledResults(results, 'Update deployment statuses', !args.continueOnError);
                     (0, core_1.setOutput)('deployment_id', JSON.stringify(finishedDeployments));
+                    reportSettledResults(deactivateResults, 'Deactivate environments', !args.continueOnError);
                     yield core_1.summary
                         .addHeading(`Deployment Finished (${newStatus})`, 3)
                         .addTable([
@@ -683,7 +846,7 @@ function run(step, context) {
                     if (args.isDebug) {
                         console.log(`'${step}' arguments`, args);
                     }
-                    const environments = parseArrayOrString(args.environment);
+                    const environments = (0, inputs_1.checkEnvironmentNames)(parseArrayOrString(args.environment));
                     if (environments.length === 0) {
                         console.log('env is an empty list: nothing to deactivate');
                         break;
@@ -709,7 +872,7 @@ function run(step, context) {
                     if (args.isDebug) {
                         console.log(`'${step}' arguments`, args);
                     }
-                    const environments = parseArrayOrString(args.environment);
+                    const environments = (0, inputs_1.checkEnvironmentNames)(parseArrayOrString(args.environment));
                     if (environments.length === 0) {
                         console.log('env is an empty list: nothing to delete');
                         break;
