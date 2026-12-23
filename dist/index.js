@@ -592,6 +592,18 @@ function pairUrls(deployments, urls) {
     }
     return paired;
 }
+/**
+ * The oldest deployment of this run in each environment: the ones before it are
+ * the previous ones, and an environment listed twice keeps its two deployments.
+ */
+function oldestByEnvironment(deployments) {
+    var _a;
+    const oldest = new Map();
+    for (const { environment, id } of deployments) {
+        oldest.set(environment, Math.min(id, (_a = oldest.get(environment)) !== null && _a !== void 0 ? _a : id));
+    }
+    return [...oldest];
+}
 /** The environments whose operation succeeded, for the job summary. */
 function succeeded(environments, results) {
     return (environments
@@ -600,7 +612,6 @@ function succeeded(environments, results) {
 }
 function run(step, context) {
     return __awaiter(this, void 0, void 0, function* () {
-        var _a;
         const { github } = context;
         try {
             switch (step) {
@@ -710,13 +721,7 @@ function run(step, context) {
                     // Deactivate the previous deployments last: when a new one could not be
                     // started, the previous one is still the one that serves
                     if (!args.autoInactive && !deactivateOnFinish) {
-                        const oldestStarted = new Map();
-                        for (const { environment, id, status } of startedDeployments) {
-                            if (status !== 'in_progress')
-                                continue;
-                            oldestStarted.set(environment, Math.min(id, (_a = oldestStarted.get(environment)) !== null && _a !== void 0 ? _a : id));
-                        }
-                        const deactivateResults = yield Promise.allSettled([...oldestStarted].map(([env, id]) => (0, deactivate_1.default)(context, env, id)));
+                        const deactivateResults = yield Promise.allSettled(oldestByEnvironment(startedDeployments.filter(({ status }) => status === 'in_progress')).map(([env, id]) => (0, deactivate_1.default)(context, env, id)));
                         reportSettledResults(deactivateResults, 'Deactivate environments', !args.continueOnError);
                     }
                     yield core_1.summary
@@ -818,9 +823,11 @@ function run(step, context) {
                         status: results[i].status === 'fulfilled' ? newStatus : 'unknown'
                     }));
                     const replaced = newStatus === 'success'
-                        ? deployments.filter((dep, i) => dep.deactivate_previous && results[i].status === 'fulfilled')
+                        ? deployments.flatMap((dep, i) => dep.deactivate_previous && results[i].status === 'fulfilled'
+                            ? [{ environment: dep.deactivate_previous, id: Number(dep.id) }]
+                            : [])
                         : [];
-                    const deactivateResults = yield Promise.allSettled(replaced.map(dep => (0, deactivate_1.default)(context, dep.deactivate_previous, Number(dep.id))));
+                    const deactivateResults = yield Promise.allSettled(oldestByEnvironment(replaced).map(([env, id]) => (0, deactivate_1.default)(context, env, id)));
                     reportSettledResults(results, 'Update deployment statuses', !args.continueOnError);
                     (0, core_1.setOutput)('deployment_id', JSON.stringify(finishedDeployments));
                     reportSettledResults(deactivateResults, 'Deactivate environments', !args.continueOnError);

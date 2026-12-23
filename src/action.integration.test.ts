@@ -416,4 +416,35 @@ describe('README examples', () => {
       ])
     }
   )
+
+  it('should keep both deployments of a production environment listed twice', async () => {
+    let ids: number[] = []
+    handler = call =>
+      call.method === 'GET' && !call.path.endsWith('/statuses')
+        ? {body: [50, ...ids].map(id => ({id, environment: 'production'}))}
+        : existing(call)
+
+    const started = await runAction({
+      ...exampleStep(4, 'start', {}),
+      env: '["production","production"]'
+    })
+    expect(started.code).toBe(0)
+    ids = JSON.parse(started.outputs.deployment_id).map(
+      ({id}: {id: number}) => id
+    )
+    expect(ids).toEqual([101, 102])
+
+    const finished = await runAction({
+      ...exampleStep(4, 'finish', {
+        'job.status': 'success',
+        'steps.prod.outputs.deployment_id': started.outputs.deployment_id
+      }),
+      env_url: '["https://eu.example.com","https://us.example.com"]'
+    })
+
+    expect(finished.code).toBe(0)
+    expect(writes().filter(write => write.endsWith('inactive'))).toEqual([
+      'POST /deployments/50/statuses inactive'
+    ])
+  })
 })

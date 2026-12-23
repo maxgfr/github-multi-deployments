@@ -176,6 +176,20 @@ function pairUrls(deployments: DeploymentData[], urls: string[]): string[] {
   return paired
 }
 
+/**
+ * The oldest deployment of this run in each environment: the ones before it are
+ * the previous ones, and an environment listed twice keeps its two deployments.
+ */
+function oldestByEnvironment(
+  deployments: {environment: string; id: number}[]
+): [string, number][] {
+  const oldest = new Map<string, number>()
+  for (const {environment, id} of deployments) {
+    oldest.set(environment, Math.min(id, oldest.get(environment) ?? id))
+  }
+  return [...oldest]
+}
+
 /** The environments whose operation succeeded, for the job summary. */
 function succeeded(
   environments: string[],
@@ -372,18 +386,10 @@ export async function run(
         // Deactivate the previous deployments last: when a new one could not be
         // started, the previous one is still the one that serves
         if (!args.autoInactive && !deactivateOnFinish) {
-          const oldestStarted = new Map<string, number>()
-          for (const {environment, id, status} of startedDeployments) {
-            if (status !== 'in_progress') continue
-            oldestStarted.set(
-              environment,
-              Math.min(id, oldestStarted.get(environment) ?? id)
-            )
-          }
           const deactivateResults = await Promise.allSettled(
-            [...oldestStarted].map(([env, id]) =>
-              deactivateEnvironment(context, env, id)
-            )
+            oldestByEnvironment(
+              startedDeployments.filter(({status}) => status === 'in_progress')
+            ).map(([env, id]) => deactivateEnvironment(context, env, id))
           )
           reportSettledResults(
             deactivateResults,
@@ -541,18 +547,15 @@ export async function run(
 
         const replaced =
           newStatus === 'success'
-            ? deployments.filter(
-                (dep, i) =>
-                  dep.deactivate_previous && results[i].status === 'fulfilled'
+            ? deployments.flatMap((dep, i) =>
+                dep.deactivate_previous && results[i].status === 'fulfilled'
+                  ? [{environment: dep.deactivate_previous, id: Number(dep.id)}]
+                  : []
               )
             : []
         const deactivateResults = await Promise.allSettled(
-          replaced.map(dep =>
-            deactivateEnvironment(
-              context,
-              dep.deactivate_previous as string,
-              Number(dep.id)
-            )
+          oldestByEnvironment(replaced).map(([env, id]) =>
+            deactivateEnvironment(context, env, id)
           )
         )
 
