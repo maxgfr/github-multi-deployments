@@ -66,6 +66,19 @@ describe('README examples', () => {
         }
       })
 
+      it('should check out the repository before running a script of it', () => {
+        // A block of steps alone is a part of a job that did
+        if (!/^jobs:/m.test(block)) return
+        const steps = stepsOf(block)
+        const script = steps.findIndex(({run}) => run?.startsWith('./'))
+        if (script === -1) return
+        const checkout = steps.findIndex(({uses}) =>
+          uses?.startsWith('actions/checkout@')
+        )
+        expect(checkout).toBeGreaterThanOrEqual(0)
+        expect(checkout).toBeLessThan(script)
+      })
+
       it('should not paste an expression into a shell script', () => {
         for (const step of stepsOf(block)) {
           expect(step.run ?? '').not.toContain('${{')

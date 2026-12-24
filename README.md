@@ -28,6 +28,8 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+
       - name: Start deployment
         uses: maxgfr/github-multi-deployments@main
         id: deployment
@@ -62,6 +64,8 @@ jobs:
   preview:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+
       - name: Start preview
         uses: maxgfr/github-multi-deployments@main
         id: deploy
